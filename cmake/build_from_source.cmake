@@ -756,6 +756,27 @@ if(WIN32)
     endif()
 endif()
 
+# Since 1.7.0 the Vulkan backend links executorch_vulkan_shared_runtime, a small
+# device registry that upstream builds SHARED so that separate delegate
+# libraries (Vulkan, VGF) see one registry. We ship a single self-contained
+# library with one Vulkan delegate in it, and nothing bundles a second library
+# into the app, so a SHARED registry would make ours fail to load. Build it
+# STATIC. Checked after add_subdirectory below.
+if(EXECUTORCH_BUILD_VULKAN)
+    set(_vulkan_shared_cml "${executorch_SOURCE_DIR}/backends/vulkan_shared/CMakeLists.txt")
+    if(EXISTS "${_vulkan_shared_cml}")
+        file(READ "${_vulkan_shared_cml}" _vulkan_shared_content)
+        string(REPLACE
+            "executorch_vulkan_shared_runtime SHARED"
+            "executorch_vulkan_shared_runtime STATIC"
+            _vulkan_shared_patched "${_vulkan_shared_content}")
+        if(NOT _vulkan_shared_patched STREQUAL _vulkan_shared_content)
+            file(WRITE "${_vulkan_shared_cml}" "${_vulkan_shared_patched}")
+            message(STATUS "Vulkan: patched executorch_vulkan_shared_runtime to STATIC")
+        endif()
+    endif()
+endif()
+
 # Add ExecuTorch as subdirectory - now our variables are guaranteed to be set first
 message(STATUS "Adding ExecuTorch as subdirectory...")
 message(STATUS "  EXECUTORCH_BUILD_VULKAN: ${EXECUTORCH_BUILD_VULKAN}")
@@ -763,6 +784,16 @@ message(STATUS "  EXECUTORCH_BUILD_XNNPACK: ${EXECUTORCH_BUILD_XNNPACK}")
 message(STATUS "  EXECUTORCH_BUILD_COREML: ${EXECUTORCH_BUILD_COREML}")
 message(STATUS "  EXECUTORCH_BUILD_MPS: ${EXECUTORCH_BUILD_MPS}")
 add_subdirectory(${executorch_SOURCE_DIR} ${executorch_BINARY_DIR})
+
+if(TARGET executorch_vulkan_shared_runtime)
+    get_target_property(_vulkan_shared_type executorch_vulkan_shared_runtime TYPE)
+    if(NOT _vulkan_shared_type STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR
+            "executorch_vulkan_shared_runtime is a ${_vulkan_shared_type}, but it "
+            "must be linked into the FFI library. The patch above no longer "
+            "matches backends/vulkan_shared/CMakeLists.txt.")
+    endif()
+endif()
 
 # ============================================================================
 # Set Include and Library Paths
