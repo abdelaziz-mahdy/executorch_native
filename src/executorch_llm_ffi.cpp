@@ -8,6 +8,7 @@
 
 #include "executorch_llm_ffi.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -124,7 +125,7 @@ namespace {
 // aborts with NotSupported (0x10); they must be prefilled one token at a time.
 // Genuinely dynamic exports (e.g. the MLX model) accept (1, N) and prefill in
 // one parallel pass. Detect: forward input[0] seq dim > 1 -> parallel, else
-// sequential. Body otherwise mirrors create_text_llm_runner (v1.3.1); the stop
+// sequential. Body otherwise mirrors create_text_llm_runner (v1.7.0); the stop
 // set comes from the model's get_eos_ids metadata (no special-casing here).
 static std::unique_ptr<llm::TextLLMRunner> create_text_llm_runner_auto(
     const std::string& model_path,
@@ -166,7 +167,10 @@ static std::unique_ptr<llm::TextLLMRunner> create_text_llm_runner_auto(
     }
 
     // Auto-detect prefill mode from forward's token-input seq dimension.
+    // A prompt is prefilled in chunks of at most max_prefill_chunk tokens, which
+    // forward may bound below get_max_seq_len.
     bool enable_parallel_prefill = false;
+    int64_t max_prefill_chunk = metadata.at(el::kMaxSeqLen);
     auto method_meta = module->method_meta("forward");
     if (method_meta.ok() && method_meta->num_inputs() > 0) {
         auto in0 = method_meta->input_tensor_meta(0);
@@ -174,6 +178,8 @@ static std::unique_ptr<llm::TextLLMRunner> create_text_llm_runner_auto(
             auto sizes = in0->sizes();
             if (sizes.size() >= 2 && sizes[1] > 1) {
                 enable_parallel_prefill = true;
+                max_prefill_chunk =
+                    std::min<int64_t>(max_prefill_chunk, sizes[1]);
             }
         }
     }
@@ -192,7 +198,7 @@ static std::unique_ptr<llm::TextLLMRunner> create_text_llm_runner_auto(
         text_decoder_runner.get(),
         metadata.at(el::kUseKVCache),
         enable_parallel_prefill,
-        metadata.at(el::kMaxSeqLen));
+        max_prefill_chunk);
 
     auto stats = std::make_unique<el::Stats>();
     auto text_token_generator = std::make_unique<el::TextTokenGenerator>(
